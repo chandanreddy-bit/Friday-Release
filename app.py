@@ -3,6 +3,7 @@
 pip install "fastapi[standard]"
 fastapi dev app.py      then open http://127.0.0.1:8000
 """
+import asyncio
 import itertools
 import random
 import secrets
@@ -61,6 +62,9 @@ away: dict[str, dict] = {}  # code -> {token: saved profile}
 seat_numbers = itertools.count()
 
 REACTIONS = ["👏", "🔥", "😂", "😱", "🥳"]
+
+BID_SECONDS = 20
+clocks: set = set()  # keeps running countdown tasks alive
 
 # (card, category). Edit freely.
 LOTS = [
@@ -212,6 +216,32 @@ header a { color: #ffb81c; margin-left: 12px; }
 footer { margin-top: 32px; font-size: .9rem; opacity: .8; text-align: center; }
 body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
 @media (min-width: 720px) { .hero { grid-template-columns: 1.2fr 1fr; min-height: 70vh; } }
+#tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.tile, .gamecard, .banner { color: #fff; border: 0; border-radius: 16px;
+       background: linear-gradient(150deg, #c4126a, #4b1d8f); box-shadow: 0 5px 0 #ffb81c; }
+.tile, .gamecard { transition: transform .2s; }
+.tile:nth-child(3n+2), .gamecard:nth-child(3n+2) { background: linear-gradient(150deg, #b4480c, #7a1055); }
+.tile:nth-child(3n), .gamecard:nth-child(3n) { background: linear-gradient(150deg, #0b6e73, #2b1c7a); }
+.tile:hover, .gamecard:hover { transform: translateY(-4px); }
+.gamecard { margin: 0; text-align: center; }
+.gamecard summary { list-style: none; }
+.gamecard summary::-webkit-details-marker { display: none; }
+.gamecard strong, .gamecard small { display: block; }
+.gamecard ol { text-align: left; border-top: 1px dashed #ffffff80; padding-top: 8px; }
+.tile em, .gamecard em { display: inline-block; margin-top: 8px; padding: 0 10px; font-style: normal;
+       font-size: .8rem; border-radius: 20px; background: #fff4dc; color: #24104a; }
+.gamecard .icon { display: block; font-size: 3rem; }
+.banner { display: flex; gap: 14px; align-items: center; padding: 14px; margin: 16px 0; }
+.banner .icon { font-size: 3.2rem; }
+.banner h3, .banner p { margin: 0; }
+.steps { display: flex; gap: 8px; list-style: none; padding: 0; counter-reset: step; }
+.steps li { flex: 1; font-size: .85rem; padding: 8px 4px; border: 2px dashed #8f74c4; border-radius: 10px;
+       counter-increment: step; }
+.steps li::before { content: counter(step); display: block; font-size: 1.4rem; font-weight: 800; color: #ffb81c; }
+.tile .icon { display: block; font-size: 2.6rem; }
+.tile strong, .tile small { display: block; line-height: 1.25; }
+.tile small { font-size: .8rem; }
+.tile[aria-pressed=true] { outline: 4px solid #24104a; transform: scale(1.03); }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -242,14 +272,8 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
   <div class="cat"><h3>3. Release</h3><p>Tell your story, get a score and see your collections.</p></div>
 </div>
 <h2 id="games">Games inside</h2>
-<div class="grid">
-  <div class="cat"><h3>🏆 Movie round</h3><p>Auction your way to a blockbuster.</p></div>
-  <div class="cat"><h3>🤫 Charades and emojis</h3><p>Secret titles that only the performer sees.</p></div>
-  <div class="cat"><h3>🎺 Hum the BGM</h3><p>No words, only music.</p></div>
-  <div class="cat"><h3>😈 Villain laugh-off</h3><p>Your best laugh under a silly condition.</p></div>
-  <div class="cat"><h3>🎤 Dialogues</h3><p>Trailer lines and dialogue relay.</p></div>
-  <div class="cat"><h3>🐌 Elevation moment</h3><p>Make buying curd look heroic.</p></div>
-</div>
+<p>Tap a game to see how to play.</p>
+<div class="grid" id="showcase"></div>
 <footer>A fan-made party game. Not affiliated with any actor, filmmaker or studio.</footer>
 </div>
 
@@ -278,8 +302,9 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
   <h2>Choose a game</h2>
   <p id="wait">Waiting for the host to choose.</p>
   <div id="chooser" class="ticket">
-    <label for="game">Game</label>
-    <select id="game" onchange="pickGame()"></select>
+    <div id="tiles"></div>
+    <select id="game" aria-label="Game" hidden></select>
+    <button class="plain" onclick="surprise()">🎲 Surprise me</button>
     <div id="budgetbox">
       <label for="budget">Budget for each player</label>
       <select id="budget" onchange="pickGame()">
@@ -304,7 +329,11 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
     <strong id="mypurse"></strong>
     <p id="mycards"></p>
   </div>
-  <div class="cat"><h3 id="gamename"></h3><p id="prompt"></p></div>
+  <div class="banner" id="banner">
+    <span class="icon" id="gameicon"></span>
+    <div><h3 id="gamename"></h3><p id="prompt"></p></div>
+  </div>
+  <ol id="steps" class="steps"></ol>
   <p id="shout" class="big" role="status"></p>
   <div id="turnbox" hidden>
     <div class="ticket">
@@ -336,6 +365,7 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
     <div class="ticket">
       <h2 id="lotname"></h2>
       <p id="topbid"></p>
+      <strong id="bidclock" class="big"></strong>
       <div id="bidbox">
         <button id="bidbtn" onclick="placeBid()">Bid</button>
       </div>
@@ -534,6 +564,7 @@ function join(token) {
     $("start").disabled = names.length < 2;
     drawCards(data.lots);
     if (!$("game").options.length) data.games.forEach(g => $("game").add(new Option(g, g)));
+    drawTiles(data.games);
     moneySet = data.budget !== null;
     pickGame();
     $("chooser").hidden = !data.host;
@@ -543,6 +574,7 @@ function join(token) {
     $("mycards").textContent = data.cards[me].length ? "My cards: " + data.cards[me].join(", ") : "No cards yet.";
     $("gamename").textContent = data.game || "";
     $("prompt").textContent = data.prompt;
+    drawBanner(data.game);
     $("auction").hidden = data.game !== "Movie round";
     $("auctionhost").hidden = !data.host;
     $("back").hidden = !data.host;
@@ -563,6 +595,7 @@ function join(token) {
       make("span", "₹" + data.purses[i] + " cr", row);
       return row;
     }));
+    bidClock(data.lot);
     drawTurn(data);
     updateProfiles(data);
     go(!data.started ? "lobby" : data.game ? "play" : "choice");
@@ -579,10 +612,87 @@ let moneySet = false;
 function startGame() { send({type: "start"}); }
 function pickGame() {
   $("custombox").hidden = $("budget").value !== "custom"; $("budgetbox").hidden = moneySet || $("game").value !== "Movie round"; }
+const LOOK = {
+  "Movie round": ["🏆", "Bid, build a team, release a hit"],
+  "Movie charades": ["🤫", "No talking, only acting"],
+  "Hum the BGM": ["🎺", "Mass music, zero words"],
+  "Title mashup": ["🌀", "Two films, one crazy story"],
+  "Three-emoji movie": ["🧩", "Three emojis, one blockbuster"],
+  "Dialogue relay": ["🎤", "Punch line after punch line"],
+  "Villain laugh-off": ["😈", "Who has the evilest laugh?"],
+  "Trailer dialogue": ["🎬", "Secret style, big delivery"],
+  "Elevation moment": ["🐌", "Slow motion for boring jobs"]
+};
+const INFO = {
+  "Movie round": ["20s bids", "Bid for your team", "Tell your story", "Score and release"],
+  "Movie charades": ["60s", "Get a secret title", "Act without speaking", "Others guess"],
+  "Hum the BGM": ["30s", "Get a secret scene", "Hum its music", "Others guess"],
+  "Title mashup": ["60s", "Get two titles", "Merge them", "Pitch the new film"],
+  "Three-emoji movie": ["45s", "Get a secret title", "Show three emojis", "Others guess"],
+  "Dialogue relay": ["90s", "Read the opening line", "Add a line each", "End with a punch"],
+  "Villain laugh-off": ["20s", "Get a condition", "Laugh your best", "Host scores"],
+  "Trailer dialogue": ["30s", "Get a line and style", "Perform it", "Others guess the style"],
+  "Elevation moment": ["45s", "Get a boring task", "Narrate a hero entry", "Host scores"]
+};
+function steps(name, parent) {
+  (INFO[name] || []).slice(1).forEach(text => make("li", text, parent));
+}
+Object.entries(INFO).forEach(([name, info]) => {
+  const card = make("details", "", $("showcase"));
+  card.className = "gamecard";
+  const top = make("summary", "", card);
+  make("span", LOOK[name][0], top).className = "icon";
+  make("strong", name, top);
+  make("small", LOOK[name][1], top);
+  make("em", "⏱ " + info[0], top);
+  steps(name, make("ol", "", card));
+});
+function drawBanner(name) {
+  $("banner").hidden = !name;
+  $("gameicon").textContent = name ? LOOK[name][0] : "";
+  $("steps").replaceChildren();
+  steps(name, $("steps"));
+}
+function choose(name) {
+  $("game").value = name;
+  document.querySelectorAll(".tile").forEach(t => t.setAttribute("aria-pressed", t.dataset.game === name));
+  pickGame();
+}
+function surprise() {
+  const all = [...$("game").options];
+  choose(all[Math.floor(Math.random() * all.length)].value);
+}
+function drawTiles(games) {
+  if ($("tiles").children.length) return;
+  games.forEach(name => {
+    const [icon, blurb] = LOOK[name] || ["🎞️", ""];
+    const t = make("button", "", $("tiles"));
+    t.className = "tile";
+    t.dataset.game = name;
+    make("span", icon, t).className = "icon";
+    make("strong", name, t);
+    make("small", blurb, t);
+    make("em", "⏱ " + INFO[name][0], t);
+    t.onclick = () => choose(name);
+  });
+  choose(games[0]);
+}
 function playGame() {
   send({type: "game", name: $("game").value, budget: Number($($("budget").value === "custom" ? "custom" : "budget").value)});
 }
 let price = 0, lastShown = "";
+let bidTick;
+function bidClock(lot) {
+  clearInterval(bidTick);
+  const end = Date.now() + (lot ? lot.left * 1000 : 0);
+  const show = () => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    $("bidclock").textContent = lot ? "⏱ " + left + "s" : "";
+    $("bidclock").classList.toggle("urgent", !!lot && left <= 5);
+  };
+  show();
+  if (lot) bidTick = setInterval(show, 250);
+}
 function placeBid() { send({type: "bid", amount: price}); }
 function pop(el) { el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop"); }
 function confetti() {
@@ -636,7 +746,7 @@ async def broadcast(code: str, news: str = ""):
     lot = None
     if auction:
         name = LOTS[auction["lot"]][0]
-        lot = {"name": name, "next": next_bid(budget, auction),
+        lot = {"name": name, "next": next_bid(budget, auction), "left": max(0, round(auction["ends"] - time.monotonic())),
                "bid": auction["bid"], "bidder": rooms[code].get(auction["bidder"])}
     message = {
         "players": [rooms[code][s] for s in sockets],
@@ -664,6 +774,24 @@ async def broadcast(code: str, news: str = ""):
             await socket.send_json({**message, "host": i == 0, "you": i, "turn": turn, "token": tokens.get(socket)})
         except (WebSocketDisconnect, RuntimeError):
             pass  # that player's own handler removes them
+
+
+def settle(code: str) -> str:
+    """Close the open card: sell it to the top bidder, if there is one."""
+    auction = auctions.pop(code)
+    card, winner = LOTS[auction["lot"]][0], auction["bidder"]
+    if winner is None:
+        return f"No bids. {card} is unsold."
+    wallets[winner]["purse"] -= auction["bid"]
+    wallets[winner]["cards"].append(card)
+    return f"{card} sold to {rooms[code][winner]} for ₹{auction['bid']:g} cr"
+
+
+async def countdown(code: str, auction: dict, ends: float):
+    await asyncio.sleep(max(0, ends - time.monotonic()))
+    # a newer bid or a manual sale makes this clock out of date
+    if auctions.get(code) is auction and auction["ends"] == ends:
+        await broadcast(code, settle(code))
 
 
 def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
@@ -759,7 +887,7 @@ def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
             return "Choose a card.", ""
         if any(LOTS[lot][0] in wallets[p]["cards"] for p in players if p in wallets):
             return "That card is already sold.", ""
-        auctions[code] = {"lot": lot, "bid": 0, "bidder": None}
+        auctions[code] = {"lot": lot, "bid": 0, "bidder": None, "ends": time.monotonic() + BID_SECONDS}
         return None, ""
 
     if kind == "bid" and auction:
@@ -773,18 +901,14 @@ def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
         if price > wallets[ws]["purse"]:
             return "You don't have that much money.", ""
         amount = price
-        auction.update(bid=amount, bidder=ws)
+        auction.update(bid=amount, bidder=ws, ends=time.monotonic() + BID_SECONDS)
         return None, ""
 
     if kind == "sell" and auction:
         winner = auction["bidder"]
         if not is_host or winner is None:
             return "The host can sell once there is a bid.", ""
-        card = LOTS[auction["lot"]][0]
-        wallets[winner]["purse"] -= auction["bid"]
-        wallets[winner]["cards"].append(card)
-        del auctions[code]
-        return None, f"{card} sold to {players[winner]} for ₹{auction['bid']:g} cr"
+        return None, settle(code)
 
     return "That move isn't available right now.", ""
 
@@ -861,6 +985,11 @@ async def lobby(ws: WebSocket, code: str, name: str, token: str = ""):
             if error:
                 await ws.send_json({"error": error})
             else:
+                auction = auctions.get(code)
+                if auction and move.get("type") in ("open", "bid"):
+                    task = asyncio.create_task(countdown(code, auction, auction["ends"]))
+                    clocks.add(task)
+                    task.add_done_callback(clocks.discard)
                 await broadcast(code, news)
     except WebSocketDisconnect:
         pass
