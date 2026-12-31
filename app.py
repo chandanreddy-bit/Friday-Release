@@ -1,0 +1,869 @@
+"""Friday Release, milestone 1: rooms, join by code, live lobby.
+
+pip install "fastapi[standard]"
+fastapi dev app.py      then open http://127.0.0.1:8000
+"""
+import itertools
+import random
+import secrets
+import time
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+
+app = FastAPI()
+rooms: dict[str, dict[WebSocket, str]] = {}  # code -> {socket: player name}
+started: dict[str, int] = {}  # code -> budget, once a money game is chosen; 0 before
+playing: dict[str, dict] = {}  # code -> {"name": game, "prompt": str}
+
+# game -> prompts. Only the movie round uses a budget.
+GAMES = {
+    "Movie round": ["Buy your cast, crew and story."],
+    "Movie charades": ["Act out a film title without speaking."],
+    "Hum the BGM": ["Hum it. No words."],
+    "Title mashup": ["Turn two films into one and pitch the story."],
+    "Three-emoji movie": ["Show the film using only three emojis."],
+    "Dialogue relay": ["Each player adds one dramatic line."],
+    "Villain laugh-off": ["Perform your best villain laugh."],
+    "Trailer dialogue": ["Say the line in your secret style. Others guess the style."],
+    "Elevation moment": ["Narrate it as your hero's slow-motion entry."],
+}
+wallets: dict[WebSocket, dict] = {}  # socket -> {"purse": int, "cards": list}
+auctions: dict[str, dict] = {}  # code -> {"lot": int, "bid": int, "bidder": socket or None}
+
+TITLES = ["Mayabazar", "Pokiri", "Athadu", "Bommarillu", "Magadheera", "Eega",
+          "Baahubali", "Arjun Reddy", "Rangasthalam", "Jathi Ratnalu", "Pushpa", "RRR"]
+# game -> (seconds, only the performer sees the card, cards). Dialogues are original.
+TURNS = {
+    "Movie charades": (60, True, TITLES),
+    "Hum the BGM": (30, True, ["Villain arrives in ten cars", "Hero returns to his village",
+                               "Interval fight in the rain", "Mother waits at the door"]),
+    "Title mashup": (60, False, [f"{a} + {b}" for a, b in zip(TITLES[::2], TITLES[1::2])]),
+    "Three-emoji movie": (45, True, TITLES),
+    "Dialogue relay": (90, False, ["You came to my village without asking my buffalo?",
+                                   "Ten years I waited for this cup of tea.",
+                                   "You switched off the fan. Now face the storm."]),
+    "Villain laugh-off": (20, False, ["With a mouth full of water", "While hopping",
+                                      "In slow motion", "Like a polite bank clerk"]),
+    "Trailer dialogue": (30, True, [f'Say "{line}" like a {style}'
+                         for line in ["I don't chase trouble. Trouble books an appointment.",
+                                      "This street knows my footsteps."]
+                         for style in ["news reader", "sleepy grandfather", "cricket commentator"]]),
+    "Elevation moment": (45, False, ["Buying curd", "Waiting for an OTP",
+                                     "Refilling a water can", "Searching for the TV remote"]),
+}
+
+AVATARS = ["🦁", "🐯", "🦚", "👑", "🔥", "🎬", "😎", "🌶️"]
+
+tokens: dict[WebSocket, str] = {}  # secret that lets a player reclaim their seat
+seats: dict[WebSocket, int] = {}  # joining order; the lowest one present is the host
+away: dict[str, dict] = {}  # code -> {token: saved profile}
+seat_numbers = itertools.count()
+
+REACTIONS = ["👏", "🔥", "😂", "😱", "🥳"]
+
+# (card, category). Edit freely.
+LOTS = [
+    ("Chiranjeevi", "Legends"),
+    ("Balakrishna", "Legends"),
+    ("Nagarjuna", "Legends"),
+    ("Venkatesh", "Legends"),
+    ("Prabhas", "Tier 1 heroes"),
+    ("Mahesh Babu", "Tier 1 heroes"),
+    ("Allu Arjun", "Tier 1 heroes"),
+    ("Ram Charan", "Tier 1 heroes"),
+    ("Jr NTR", "Tier 1 heroes"),
+    ("Pawan Kalyan", "Tier 1 heroes"),
+    ("Nani", "Tier 2 heroes"),
+    ("Vijay Deverakonda", "Tier 2 heroes"),
+    ("Ravi Teja", "Tier 2 heroes"),
+    ("Ram Pothineni", "Tier 2 heroes"),
+    ("Naga Chaitanya", "Tier 2 heroes"),
+    ("Nithiin", "Tier 2 heroes"),
+    ("Adivi Sesh", "Tier 3 heroes"),
+    ("Siddhu Jonnalagadda", "Tier 3 heroes"),
+    ("Naveen Polishetty", "Tier 3 heroes"),
+    ("Teja Sajja", "Tier 3 heroes"),
+    ("Kiran Abbavaram", "Tier 3 heroes"),
+    ("Sudheer Babu", "Tier 3 heroes"),
+    ("Sai Pallavi", "Heroines"),
+    ("Samantha", "Heroines"),
+    ("Rashmika Mandanna", "Heroines"),
+    ("Anushka Shetty", "Heroines"),
+    ("Keerthy Suresh", "Heroines"),
+    ("Sreeleela", "Heroines"),
+    ("Kajal Aggarwal", "Heroines"),
+    ("Mrunal Thakur", "Heroines"),
+    ("Prakash Raj", "Villains"),
+    ("Jagapathi Babu", "Villains"),
+    ("Rana Daggubati", "Villains"),
+    ("Sonu Sood", "Villains"),
+    ("Rao Ramesh", "Villains"),
+    ("Brahmanandam", "Comedians"),
+    ("Vennela Kishore", "Comedians"),
+    ("Sunil", "Comedians"),
+    ("Ali", "Comedians"),
+    ("Satya", "Comedians"),
+    ("S. S. Rajamouli", "Directors"),
+    ("Sukumar", "Directors"),
+    ("Trivikram", "Directors"),
+    ("Sandeep Reddy Vanga", "Directors"),
+    ("Koratala Siva", "Directors"),
+    ("Anil Ravipudi", "Directors"),
+    ("M. M. Keeravani", "Music directors"),
+    ("Devi Sri Prasad", "Music directors"),
+    ("Thaman S", "Music directors"),
+    ("Anirudh", "Music directors"),
+    ("Mickey J Meyer", "Music directors"),
+    ("Stunt team", "Stunts"),
+    ("Revenge story", "Stories"),
+    ("Family story", "Stories"),
+    ("Time-travel story", "Stories"),
+]
+EVENTS = [("Sankranti holiday", 30), ("Heavy rain", -20), ("Song goes viral", 25),
+          ("Big rival releases", -25), ("Good word of mouth", 20), ("Ordinary Friday", 0)]
+
+
+def role(card: str) -> str:
+    category = next(c for n, c in LOTS if n == card)
+    return "Hero" if category == "Legends" or category.startswith("Tier") else category
+
+
+def start_price(budget: int, card: str) -> int:
+    if role(card) != "Hero":
+        return 1
+    return 20 if budget >= 500 else 15 if budget >= 200 else 5 if budget >= 100 else 1
+
+
+def step(budget: int) -> float:
+    return 10 if budget >= 200 else 2.5 if budget >= 100 else 0.5
+
+
+def next_bid(budget: int, auction: dict) -> float:
+    if auction["bidder"] is None:
+        return start_price(budget, LOTS[auction["lot"]][0])
+    return auction["bid"] + step(budget)
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Friday Release: the Telugu movie party game</title>
+<meta name="description" content="Play online with friends: bid for your dream cast, tell your story and become a TFI Bidda.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+<link href="https://fonts.googleapis.com/css2?family=Anek+Telugu:wght@500;800&display=swap" rel="stylesheet">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: #24104a; color: #fff4dc;
+       font: 500 17px/1.5 'Anek Telugu', sans-serif; }
+main { max-width: 430px; margin: auto; padding: 24px 16px; }
+h1 { margin: 0; font-size: clamp(3.2rem, 17vw, 4.8rem); line-height: .95; font-weight: 800;
+     color: #ffb81c; text-shadow: 4px 4px 0 #c4126a; }
+.lead { margin: 16px 0 24px; }
+.ticket { background: #fff4dc; color: #24104a; border-radius: 14px; padding: 20px; }
+label { display: block; font-weight: 800; }
+input, select { width: 100%; font: inherit; padding: 12px; margin: 4px 0 14px;
+        border: 2px solid #24104a; border-radius: 8px; background: #fff; color: #24104a; }
+button { width: 100%; font: 800 1.15rem 'Anek Telugu', sans-serif; padding: 12px; cursor: pointer;
+         border: 2px solid #24104a; border-radius: 8px; background: #ffb81c; color: #24104a; }
+button.plain { background: transparent; }
+button:focus-visible, input:focus-visible { outline: 3px solid #c4126a; outline-offset: 2px; }
+.or { border-top: 3px dashed #24104a; margin: 20px 0; }
+#code { text-transform: uppercase; letter-spacing: .25em; }
+#big { display: block; font-size: 3rem; letter-spacing: .18em; text-align: center; }
+ul { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+li { padding: 14px 8px; text-align: center; border: 2px dashed #8f74c4; overflow-wrap: anywhere;
+     border-radius: 18px 18px 6px 6px; color: #c9b6ee; }
+li.taken { border: 2px solid #ff67ae; background: #c4126a; color: #fff; font-weight: 800; }
+#status { min-height: 1.5em; color: #ffb81c; font-weight: 800; }
+nav { display: flex; gap: 6px; margin: 14px 0; }
+nav button { font-size: 1rem; padding: 8px 4px; }
+details, .cat { background: #fff4dc; color: #24104a; border-radius: 10px; padding: 10px 14px; margin: 8px 0; }
+summary { font-weight: 800; cursor: pointer; }
+.cat h3 { margin: 0 0 4px; color: #c4126a; }
+.cat div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed #c9b6ee; }
+.big { font-size: 1.6rem; font-weight: 800; }
+.pop { animation: pop .5s ease-out; }
+@keyframes pop { 40% { transform: scale(1.12); color: #c4126a; } }
+.ticket, .cat { animation: rise .4s ease-out; }
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+.bit { position: fixed; top: -12px; width: 9px; height: 14px; pointer-events: none;
+       animation: fall 2s linear forwards; }
+@keyframes fall { to { transform: translateY(105vh) rotate(720deg); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } .bit { display: none; } }
+#chip { position: fixed; top: 10px; right: 10px; width: auto; max-width: 60vw; z-index: 5;
+        border-radius: 30px; padding: 6px 14px; font-size: 1rem; overflow: hidden;
+        white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 3px 0 #c4126a; }
+main { padding-top: 70px; padding-bottom: 90px; }
+#reacts { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 6px; padding: 8px;
+          max-width: 430px; margin: auto; background: #24104a; z-index: 4; }
+#reacts button { background: #fff4dc; font-size: 1.4rem; padding: 6px 0; }
+.fly { position: fixed; bottom: 70px; font-size: 1.6rem; pointer-events: none; z-index: 6;
+       animation: fly 2s ease-out forwards; }
+@keyframes fly { to { transform: translateY(-60vh) scale(1.5); opacity: 0; } }
+.urgent { display: inline-block; color: #c4126a; animation: pop 1s infinite; }
+html { scroll-behavior: smooth; }
+header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+header a { color: #ffb81c; margin-left: 12px; }
+.hero { display: grid; gap: 24px; align-items: center; padding: 24px 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.grid .cat div { border: 0; }
+footer { margin-top: 32px; font-size: .9rem; opacity: .8; text-align: center; }
+body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
+@media (min-width: 720px) { .hero { grid-template-columns: 1.2fr 1fr; min-height: 70vh; } }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<div id="entry">
+<header><strong>🎬 Friday Release</strong><span><a href="#how">How to play</a> <a href="#games">Games</a></span></header>
+<section class="hero">
+<div>
+  <h1 id="title">Friday<br>Release</h1>
+  <p class="lead" id="lead">Bid for your dream cast, pitch your story and rule the box office with your friends.</p>
+</div>
+<div class="ticket" id="join">
+  <label for="name">Your name</label>
+  <input id="name" maxlength="16" autocomplete="nickname">
+  <button onclick="create()">Create a room</button>
+  <div class="or"></div>
+  <label for="code">Have a room code?</label>
+  <input id="code" maxlength="6" autocomplete="off">
+  <button class="plain" onclick="join()">Join room</button>
+</div>
+
+</section>
+<h2 id="how">How to play</h2>
+<div class="grid">
+  <div class="cat"><h3>1. Gather</h3><p>Create a room and share the invite link. 2 to 8 players.</p></div>
+  <div class="cat"><h3>2. Bid</h3><p>Buy one hero, heroine, villain, director and more.</p></div>
+  <div class="cat"><h3>3. Release</h3><p>Tell your story, get a score and see your collections.</p></div>
+</div>
+<h2 id="games">Games inside</h2>
+<div class="grid">
+  <div class="cat"><h3>🏆 Movie round</h3><p>Auction your way to a blockbuster.</p></div>
+  <div class="cat"><h3>🤫 Charades and emojis</h3><p>Secret titles that only the performer sees.</p></div>
+  <div class="cat"><h3>🎺 Hum the BGM</h3><p>No words, only music.</p></div>
+  <div class="cat"><h3>😈 Villain laugh-off</h3><p>Your best laugh under a silly condition.</p></div>
+  <div class="cat"><h3>🎤 Dialogues</h3><p>Trailer lines and dialogue relay.</p></div>
+  <div class="cat"><h3>🐌 Elevation moment</h3><p>Make buying curd look heroic.</p></div>
+</div>
+<footer>A fan-made party game. Not affiliated with any actor, filmmaker or studio.</footer>
+</div>
+
+<section id="lobby" hidden>
+  <div class="ticket">
+    Room code <strong id="big"></strong>
+    <button class="plain" onclick="copyCode()">Copy invite link</button>
+  </div>
+  <h2 id="count"></h2>
+  <ul id="players"></ul>
+  <div id="hostbox" class="ticket" hidden><button id="start" onclick="startGame()">Start game</button></div>
+</section>
+
+<nav id="tabs" hidden>
+  <button id="maintab" onclick="tab('main')">Game</button>
+  <button onclick="tab('cards')">Cards</button>
+  <button onclick="tab('rules')">Games and rules</button>
+</nav>
+<div id="profile" hidden>
+  <div id="card" class="ticket"></div>
+</div>
+<div id="cards" hidden></div>
+<div id="rules" hidden></div>
+
+<section id="choice" hidden>
+  <h2>Choose a game</h2>
+  <p id="wait">Waiting for the host to choose.</p>
+  <div id="chooser" class="ticket">
+    <label for="game">Game</label>
+    <select id="game" onchange="pickGame()"></select>
+    <div id="budgetbox">
+      <label for="budget">Budget for each player</label>
+      <select id="budget" onchange="pickGame()">
+        <option value="50">Indie: ₹50 crore</option>
+        <option value="100" selected>Mid-range: ₹100 crore</option>
+        <option value="200">Blockbuster: ₹200 crore</option>
+        <option value="500">Pan-India: ₹500 crore</option>
+        <option value="custom">Custom amount</option>
+      </select>
+      <div id="custombox">
+        <label for="custom">Custom budget (20 to 1000 crore)</label>
+        <input id="custom" type="number" min="20" max="1000" value="150">
+      </div>
+    </div>
+    <button onclick="playGame()">Play this game</button>
+  </div>
+</section>
+
+<section id="play" hidden>
+  <div class="ticket">
+    <h2 id="myname"></h2>
+    <strong id="mypurse"></strong>
+    <p id="mycards"></p>
+  </div>
+  <div class="cat"><h3 id="gamename"></h3><p id="prompt"></p></div>
+  <p id="shout" class="big" role="status"></p>
+  <div id="turnbox" hidden>
+    <div class="ticket">
+      <h2 id="performer"></h2>
+      <p id="turntext" class="big"></p>
+      <strong id="timer" class="big"></strong>
+    </div>
+    <div id="turnhost" class="cat">
+      <label for="who">Who performs?</label>
+      <select id="who"></select>
+      <button onclick="send({type: 'turn', who: Number($('who').value)})">New card and start timer</button>
+      <div class="or"></div>
+      <button class="plain" onclick="send({type: 'score', points: 10})">Blockbuster +10</button>
+      <button class="plain" onclick="send({type: 'score', points: 5})">Good try +5</button>
+    </div>
+  </div>
+  <div id="storyhost" class="cat" hidden>
+    <h3>Story time</h3>
+    <label for="teller">Who narrates?</label>
+    <select id="teller"></select>
+    <button onclick="send({type: 'story', who: Number($('teller').value)})">Start 90 second story</button>
+    <label for="stars">Story score</label>
+    <select id="stars"></select>
+    <button class="plain" onclick="send({type: 'rate', points: Number($('stars').value)})">Release the film</button>
+  </div>
+  <h2>TFI Bidda score</h2>
+  <div id="scores" class="cat"></div>
+  <div id="auction" hidden>
+    <div class="ticket">
+      <h2 id="lotname"></h2>
+      <p id="topbid"></p>
+      <div id="bidbox">
+        <button id="bidbtn" onclick="placeBid()">Bid</button>
+      </div>
+    </div>
+    <div id="auctionhost" class="cat">
+      <label for="lot">Next card</label>
+      <select id="lot"></select>
+      <button onclick="send({type: 'open', lot: Number($('lot').value)})">Open bidding</button>
+      <div class="or"></div>
+      <button class="plain" onclick="send({type: 'sell'})">Sell to top bidder</button>
+    </div>
+    <h2>Purses</h2>
+    <div id="purses" class="cat"></div>
+  </div>
+  <button id="back" onclick="send({type: 'back'})">Choose another game</button>
+</section>
+<div id="reacts" hidden>
+  <button aria-label="Clap">👏</button><button aria-label="Fire">🔥</button><button aria-label="Laugh">😂</button><button aria-label="Shock">😱</button><button aria-label="Party">🥳</button>
+</div>
+<button id="chip" onclick="tab(view === 'profile' ? 'main' : 'profile')" hidden></button>
+<p id="status" role="status"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const RULES = [
+  ["How a movie round works", "Cinema Connect, Auction, Interval Bang, Elevation Moment, Trailer launch, then Release Friday."],
+  ["1. Cinema Connect", "Link two Telugu actors through shared films. The fastest correct chain gets first bid."],
+  ["2. Auction", "Buy your cast, crew and story. One hero per player. Each card sells only once."],
+  ["3. Interval Bang", "Pitch your twist while rivals throw twist cards."],
+  ["4. Elevation Moment", "Narrate something boring, like buying curd, as your hero's slow-motion entry. Best one earns ₹10 crore."],
+  ["5. Trailer launch", "Perform a dialogue in a secret style."],
+  ["6. Release Friday", "Event cards and the host's score decide collections."],
+  ["Fake Review", "A rival reviews your film in one line. You get one comeback, and the group votes."],
+  ["Leak Alert", "Once per game, guess a rival's twist before they pitch. If right, take ₹15 crore from them."],
+  ["Re-release", "The last-place player brings back an old film with one new card."],
+  ["Awards Night", "Vote for Best Villain Laugh, Most Illogical Twist and Best Humming BGM."],
+  ["Movie charades", "Act out a film title without speaking."],
+  ["Hum the BGM", "Hum the music for a scene, such as a villain arriving in ten cars."],
+  ["Title mashup", "Pitch what happens when two films become one."],
+  ["Three-emoji movie", "Show a film using only three emojis."],
+  ["Dialogue relay", "Build a scene one dramatic line at a time."],
+  ["Villain laugh-off", "Perform your best laugh under a silly condition."]
+];
+function make(tag, text, parent) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (parent) parent.append(el);
+  return el;
+}
+let tick;
+function rank(p) {
+  return p >= 60 ? "TFI Bidda" : p >= 30 ? "Whistle master" : p >= 10 ? "First-day fan" : "New audience";
+}
+function drawTurn(data) {
+  const names = data.players, chosen = $("who").value, t = data.turn;
+  const movie = data.game === "Movie round";
+  $("turnbox").hidden = !data.game || (movie && !t);
+  $("storyhost").hidden = !movie || !data.host;
+  const teller = $("teller").value;
+  $("teller").replaceChildren(...names.map((n, i) => new Option(n, i)));
+  if (teller && teller < names.length) $("teller").value = teller;
+  if (!$("stars").options.length) for (let i = 1; i <= 10; i++) $("stars").add(new Option(i + " / 10", i));
+  $("turnhost").hidden = !data.host || movie;
+  $("who").replaceChildren(...names.map((n, i) => new Option(n, i)));
+  if (chosen && chosen < names.length) $("who").value = chosen;
+  $("performer").textContent = t ? t.who + " is performing" : "Waiting for the next turn";
+  $("turntext").textContent = t ? t.text : "";
+  $("shout").textContent = data.news;
+  clearInterval(tick);
+  const end = Date.now() + (t ? t.left * 1000 : 0);
+  const show = () => {
+    const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+    $("timer").textContent = !t ? "" : t.done ? "✅ Scored" : left ? "⏱ " + left + "s" : "Time’s up!";
+    $("timer").classList.toggle("urgent", !!t && !t.done && left > 0 && left <= 5);
+    if (!t || t.done || !left) clearInterval(tick);
+  };
+  tick = setInterval(show, 250);
+  show();
+  $("scores").replaceChildren(...names
+    .map((n, i) => [n, data.scores[i]])
+    .sort((a, b) => b[1] - a[1])
+    .map(([n, p], place) => {
+      const row = make("div", "");
+      const film = data.films[names.indexOf(n)];
+      make("span", (place === 0 && p > 0 ? "👑 " : "") + n + ", " + rank(p) + (film === null ? "" : ". Film: ₹" + film + " cr"), row);
+      make("span", p, row);
+      return row;
+    }));
+}
+let latest;
+function drawProfile() {
+  const d = latest, i = d.you;
+  $("card").replaceChildren();
+  const line = (tag, text) => make(tag, text, $("card"));
+  line("h2", d.players[i]);
+  line("p", rank(d.scores[i]) + ", " + d.scores[i] + " TFI points");
+  if (d.budget !== null) {
+    line("p", "Purse: ₹" + d.purses[i] + " cr. Spent: ₹" + (d.budget - d.purses[i]) + " cr");
+  }
+  line("p", d.films[i] === null ? "Film not released yet" : "Film collections: ₹" + d.films[i] + " cr");
+  line("h3", "Team");
+  if (!d.cards[i].length) line("p", "No cards yet.");
+  d.cards[i].forEach(n => line("p", d.lots.find(c => c.name === n).cat + ": " + n));
+}
+function updateProfiles(data) {
+  latest = data;
+  $("chip").textContent = data.players[data.you];
+  drawProfile();
+}
+function fly(emoji, by) {
+  const el = make("span", emoji + " " + by.split(" ").slice(1).join(" "), document.body);
+  el.className = "fly";
+  el.style.left = 5 + Math.random() * 65 + "vw";
+  setTimeout(() => el.remove(), 2000);
+}
+document.querySelectorAll("#reacts button").forEach(b =>
+  b.onclick = () => send({type: "react", emoji: b.textContent}));
+let screen = "entry", view = "main";
+function paint() {
+  document.body.classList.toggle("home", screen === "entry");
+  $("chip").hidden = screen === "entry";
+  $("reacts").hidden = screen === "entry";
+  ["entry", "lobby", "choice", "play"].forEach(id => $(id).hidden = view !== "main" || id !== screen);
+  $("profile").hidden = view !== "profile";
+  $("cards").hidden = view !== "cards";
+  $("rules").hidden = view !== "rules";
+  $("tabs").hidden = screen === "entry" || screen === "lobby";
+}
+function tab(name) { view = name; paint(); }
+function go(name) {
+  if (name !== screen) { screen = name; view = "main"; scrollTo(0, 0); }
+  paint();
+}
+function drawCards(lots) {
+  const boxes = {}, chosen = $("lot").value;
+  $("cards").replaceChildren();
+  $("lot").replaceChildren();
+  lots.forEach((card, i) => {
+    if (!boxes[card.cat]) {
+      const box = make("div", "", $("cards"));
+      box.className = "cat";
+      make("h3", card.cat, box);
+      const group = make("optgroup", "", $("lot"));
+      group.label = card.cat;
+      boxes[card.cat] = {box, group};
+    }
+    const row = make("div", "", boxes[card.cat].box);
+    make("span", card.name, row);
+    make("span", card.owner ? "Sold to " + card.owner : "starts ₹" + card.min + " cr", row);
+    const option = make("option", card.name + " (₹" + card.min + " cr)", boxes[card.cat].group);
+    option.value = i;
+    option.disabled = !!card.owner;
+  });
+  const keep = [...$("lot").options].find(o => o.value === chosen && !o.disabled);
+  const first = [...$("lot").options].find(o => !o.disabled);
+  if (keep || first) $("lot").value = (keep || first).value;
+}
+RULES.forEach(([title, text]) => {
+  const d = make("details", "", $("rules"));
+  make("summary", title, d);
+  make("p", text, d);
+});
+const say = text => $("status").textContent = text;
+let ws;
+async function create() {
+  if (!$("name").value.trim()) return say("Enter your name first.");
+  const r = await fetch("/rooms", {method: "POST"});
+  $("code").value = (await r.json()).code;
+  join();
+}
+function join(token) {
+  const code = $("code").value.trim().toUpperCase();
+  const name = $("name").value.trim();
+  if (!code || !name) return say("Enter a name and room code.");
+  if (ws) { ws.onclose = null; ws.close(); }
+  say("Joining...");
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${scheme}://${location.host}/ws/${code}?name=${encodeURIComponent(name)}&token=${token || ""}`);
+  let joined = false;
+  ws.onmessage = e => {
+    const data = JSON.parse(e.data);
+    if (data.error) return say(data.error);
+    if (data.react) return fly(data.react, data.by);
+    joined = true;
+    sessionStorage.setItem("fr", JSON.stringify({code, name, token: data.token}));
+    const names = data.players, me = data.you;
+    say("");
+    $("big").textContent = code;
+    $("count").textContent = names.length + " of 8 seats filled" + (data.host ? "" : ". Waiting for the host.");
+    $("players").replaceChildren(...Array.from({length: 8}, (_, i) => {
+      const li = make("li", names[i] || "Empty seat");
+      if (names[i]) li.className = "taken";
+      return li;
+    }));
+    $("hostbox").hidden = !data.host;
+    $("start").disabled = names.length < 2;
+    drawCards(data.lots);
+    if (!$("game").options.length) data.games.forEach(g => $("game").add(new Option(g, g)));
+    moneySet = data.budget !== null;
+    pickGame();
+    $("chooser").hidden = !data.host;
+    $("wait").hidden = data.host;
+    $("myname").textContent = names[me] + (data.host ? " (host)" : "");
+    $("mypurse").textContent = data.budget === null ? "" : "My purse: ₹" + data.purses[me] + " cr";
+    $("mycards").textContent = data.cards[me].length ? "My cards: " + data.cards[me].join(", ") : "No cards yet.";
+    $("gamename").textContent = data.game || "";
+    $("prompt").textContent = data.prompt;
+    $("auction").hidden = data.game !== "Movie round";
+    $("auctionhost").hidden = !data.host;
+    $("back").hidden = !data.host;
+    $("bidbox").hidden = !data.lot;
+    $("lotname").textContent = data.lot
+      ? data.lot.name : "Waiting for the next card";
+    $("topbid").textContent = !data.lot ? ""
+      : data.lot.bidder ? "Top bid: ₹" + data.lot.bid + " cr by " + data.lot.bidder
+      : "Starting price: ₹" + data.lot.next + " cr";
+    if (data.lot) { price = data.lot.next; $("bidbtn").textContent = "Bid ₹" + price + " cr"; }
+    const moment = data.lot ? data.lot.name + data.lot.bid : "";
+    if (moment && moment !== lastShown) pop($("topbid"));
+    lastShown = moment;
+    if (data.news) { pop($("shout")); confetti(); }
+    $("purses").replaceChildren(...names.map((n, i) => {
+      const row = make("div", "");
+      make("span", n, row);
+      make("span", "₹" + data.purses[i] + " cr", row);
+      return row;
+    }));
+    drawTurn(data);
+    updateProfiles(data);
+    go(!data.started ? "lobby" : data.game ? "play" : "choice");
+  };
+  ws.onclose = () => {
+    if (!joined) sessionStorage.removeItem("fr");
+    go("entry");
+    say(joined ? "Connection lost. Refresh to get your seat back."
+               : "Could not join. Check the code, or the room may be full or started.");
+  };
+}
+function send(move) { say(""); ws.send(JSON.stringify(move)); }
+let moneySet = false;
+function startGame() { send({type: "start"}); }
+function pickGame() {
+  $("custombox").hidden = $("budget").value !== "custom"; $("budgetbox").hidden = moneySet || $("game").value !== "Movie round"; }
+function playGame() {
+  send({type: "game", name: $("game").value, budget: Number($($("budget").value === "custom" ? "custom" : "budget").value)});
+}
+let price = 0, lastShown = "";
+function placeBid() { send({type: "bid", amount: price}); }
+function pop(el) { el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop"); }
+function confetti() {
+  for (let i = 0; i < 40; i++) {
+    const bit = make("i", "", document.body);
+    bit.className = "bit";
+    bit.style.left = Math.random() * 100 + "vw";
+    bit.style.background = ["#ffb81c", "#ff67ae", "#5ee0c0", "#fff4dc"][i % 4];
+    bit.style.animationDelay = Math.random() * 0.5 + "s";
+    setTimeout(() => bit.remove(), 2600);
+  }
+}
+async function copyCode() {
+  const link = location.origin + "/?room=" + $("big").textContent;
+  try { await navigator.clipboard.writeText(link); say("Invite link copied."); }
+  catch { say("Share this link: " + link); }
+}
+paint();
+const invited = new URLSearchParams(location.search).get("room");
+if (invited) $("code").value = invited;
+const saved = JSON.parse(sessionStorage.getItem("fr") || "null");
+if (saved && (!invited || invited === saved.code)) {
+  $("name").value = saved.name;
+  $("code").value = saved.code;
+  join(saved.token);
+}
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/")
+def home():
+    return HTMLResponse(PAGE)
+
+
+@app.post("/rooms")
+def create_room():
+    code = secrets.token_hex(3).upper()
+    rooms[code] = {}
+    return {"code": code}
+
+
+async def broadcast(code: str, news: str = ""):
+    players = rooms[code]
+    sockets = list(players)
+    budget = started.get(code) or None
+    game = playing.get(code, {})
+    auction = auctions.get(code)
+    lot = None
+    if auction:
+        name = LOTS[auction["lot"]][0]
+        lot = {"name": name, "next": next_bid(budget, auction),
+               "bid": auction["bid"], "bidder": rooms[code].get(auction["bidder"])}
+    message = {
+        "players": [rooms[code][s] for s in sockets],
+        "purses": [wallets[s]["purse"] if s in wallets else 0 for s in sockets],
+        "cards": [list(wallets[s]["cards"]) if s in wallets else [] for s in sockets],
+        "scores": [wallets.get(s, {}).get("score", 0) for s in sockets],
+        "films": [wallets.get(s, {}).get("film") for s in sockets],
+        "budget": budget, "lot": lot, "started": code in started,
+        "game": game.get("name"), "prompt": game.get("prompt", ""), "games": list(GAMES), "news": news,
+        "lots": [{"name": n, "cat": c, "min": start_price(budget or 0, n),
+                  "owner": next((players[s] for s in sockets
+                                 if s in wallets and n in wallets[s]["cards"]), None)}
+                 for n, c in LOTS],
+    }
+    for i, socket in enumerate(sockets):
+        try:
+            # the first player still in the room is the host
+            turn = game.get("turn")
+            if turn:
+                hidden = turn["secret"] and socket is not turn["who"]
+                turn = {"who": players.get(turn["who"], "A player who left"),
+                        "text": "Secret card. Guess it!" if hidden else turn["text"],
+                        "done": turn["scored"],
+                        "left": 0 if turn["scored"] else max(0, round(turn["ends"] - time.monotonic()))}
+            await socket.send_json({**message, "host": i == 0, "you": i, "turn": turn, "token": tokens.get(socket)})
+        except (WebSocketDisconnect, RuntimeError):
+            pass  # that player's own handler removes them
+
+
+def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
+    """Change the game. Returns (error for this player, news for everyone).
+
+    There is no await in here, so two bids can never be processed at once.
+    """
+    players = rooms[code]
+    is_host = next(iter(players)) is ws
+    kind = move.get("type")
+    budget = started.get(code)
+    auction = auctions.get(code)
+
+    if kind == "start":
+        if not is_host or code in started or len(players) < 2:
+            return "Only the host can start, with at least 2 players.", ""
+        started[code] = 0
+        for socket in players:
+            wallets[socket] = {"purse": 0, "cards": [], "score": 0}
+        return None, ""
+
+    if kind == "game":
+        name = move.get("name")
+        if not is_host or code not in started or auction:
+            return "Finish the current card first.", ""
+        if name not in list(GAMES):
+            return "Choose a game.", ""
+        if name == "Movie round" and not budget:
+            amount = move.get("budget")
+            if type(amount) is not int or not 20 <= amount <= 1000:
+                return "Enter a budget from 20 to 1000 crore.", ""
+            started[code] = move["budget"]
+            for socket in players:
+                wallets[socket]["purse"] = move["budget"]
+        playing[code] = {"name": name, "prompt": random.choice(GAMES[name])}
+        return None, ""
+
+    if kind == "back":
+        if not is_host or auction:
+            return "Sell the open card first.", ""
+        playing.pop(code, None)
+        return None, ""
+
+    if kind == "turn":
+        game = playing.get(code, {})
+        i = move.get("who")
+        if not is_host or game.get("name") not in TURNS or type(i) is not int or not 0 <= i < len(players):
+            return "Choose a performer.", ""
+        seconds, secret, cards = TURNS[game["name"]]
+        game["turn"] = {"who": list(players)[i], "text": random.choice(cards),
+                        "secret": secret, "ends": time.monotonic() + seconds, "scored": False}
+        return None, ""
+
+    if kind == "score":
+        turn = playing.get(code, {}).get("turn")
+        points = move.get("points")
+        if not is_host or not turn or turn["scored"] or turn["who"] not in players or points not in (5, 10):
+            return "Start a turn first. Each turn is scored once.", ""
+        turn["scored"] = True
+        wallets[turn["who"]]["score"] += points
+        shout = random.choice(["Whistles in the hall!", "Paper showers!", "Full mass performance!"])
+        return None, f"{shout} {players[turn['who']]} gets +{points}"
+
+    if kind == "story":
+        i = move.get("who")
+        game = playing.get(code, {})
+        if not is_host or auction or game.get("name") != "Movie round" or type(i) is not int or not 0 <= i < len(players):
+            return "Sell the open card first, then choose a narrator.", ""
+        who = list(players)[i]
+        if not wallets[who]["cards"] or "film" in wallets[who]:
+            return "That player needs cards and can release only once.", ""
+        game["turn"] = {"who": who, "text": "Tell your story with: " + ", ".join(wallets[who]["cards"]),
+                        "secret": False, "ends": time.monotonic() + 90, "scored": False}
+        return None, ""
+
+    if kind == "rate":
+        turn = playing.get(code, {}).get("turn")
+        stars = move.get("points")
+        if (not is_host or not turn or turn["scored"] or turn["who"] not in players
+                or type(stars) is not int or not 1 <= stars <= 10):
+            return "Start a story, then score it once from 1 to 10.", ""
+        turn["scored"] = True
+        event, percent = random.choice(EVENTS)
+        film = round(budget * stars / 10 * (1 + percent / 100))
+        wallets[turn["who"]].update(film=film, score=wallets[turn["who"]]["score"] + stars)
+        return None, f"{event}! {players[turn['who']]}'s film collects ₹{film} cr"
+
+    if kind == "open":
+        lot = move.get("lot")
+        if not is_host or not budget or auction:
+            return "Finish the current card first.", ""
+        if type(lot) is not int or not 0 <= lot < len(LOTS):
+            return "Choose a card.", ""
+        if any(LOTS[lot][0] in wallets[p]["cards"] for p in players if p in wallets):
+            return "That card is already sold.", ""
+        auctions[code] = {"lot": lot, "bid": 0, "bidder": None}
+        return None, ""
+
+    if kind == "bid" and auction:
+        amount = move.get("amount")
+        price = next_bid(budget, auction)
+        if move.get("amount") != price:
+            return f"The price is now ₹{price:g} cr. Bid again.", ""
+        wanted = role(LOTS[auction["lot"]][0])
+        if wanted in [role(c) for c in wallets[ws]["cards"]]:
+            return f"You already have a card for: {wanted}.", ""
+        if price > wallets[ws]["purse"]:
+            return "You don't have that much money.", ""
+        amount = price
+        auction.update(bid=amount, bidder=ws)
+        return None, ""
+
+    if kind == "sell" and auction:
+        winner = auction["bidder"]
+        if not is_host or winner is None:
+            return "The host can sell once there is a bid.", ""
+        card = LOTS[auction["lot"]][0]
+        wallets[winner]["purse"] -= auction["bid"]
+        wallets[winner]["cards"].append(card)
+        del auctions[code]
+        return None, f"{card} sold to {players[winner]} for ₹{auction['bid']:g} cr"
+
+    return "That move isn't available right now.", ""
+
+
+def leave(code: str, ws: WebSocket):
+    """Set a player's profile aside so that they can come back to it."""
+    if ws not in rooms[code]:
+        return
+    away.setdefault(code, {})[tokens.pop(ws)] = {
+        "name": rooms[code].pop(ws), "wallet": wallets.pop(ws, None),
+        "seat": seats.pop(ws), "socket": ws,
+    }
+    if auctions.get(code, {}).get("bidder") is ws:
+        auctions[code].update(bid=0, bidder=None)
+
+
+@app.websocket("/ws/{code}")
+async def lobby(ws: WebSocket, code: str, name: str, token: str = ""):
+    await ws.accept()
+    if code not in rooms:
+        await ws.close()
+        return
+    old = next((s for s in rooms[code] if tokens[s] == token), None)
+    if old:  # the old connection has not closed yet
+        leave(code, old)
+    saved = away.get(code, {}).get(token)
+    if len(rooms[code]) >= 8 or (code in started and not saved):
+        await ws.close()
+        return
+
+    if saved:
+        del away[code][token]
+        turn = playing.get(code, {}).get("turn")
+        if turn and turn["who"] is saved["socket"]:
+            turn["who"] = ws
+        if saved["wallet"]:
+            wallets[ws] = saved["wallet"]
+        elif code in started:
+            wallets[ws] = {"purse": started[code], "cards": [], "score": 0}
+        label, seat = saved["name"], saved["seat"]
+    else:
+        token = secrets.token_urlsafe(16)
+        used = {p.split(" ", 1)[0] for p in rooms[code].values()}
+        reserved = used | {p["name"].split(" ", 1)[0] for p in away.get(code, {}).values()}
+        avatar = next((a for a in AVATARS if a not in reserved),
+                      next(a for a in AVATARS if a not in used))
+        label, seat = f"{avatar} {name[:16]}", next(seat_numbers)
+
+    tokens[ws], seats[ws] = token, seat
+    rooms[code] = dict(sorted({**rooms[code], ws: label}.items(), key=lambda item: seats[item[0]]))
+    try:
+        await broadcast(code)
+        last_react = 0.0
+        while True:
+            try:
+                move = await ws.receive_json()
+            except ValueError:
+                continue  # ignore anything that is not JSON
+            if ws not in rooms[code]:
+                break  # this player reconnected in another socket
+            if not isinstance(move, dict):
+                continue
+            if move.get("type") == "react":
+                now = time.monotonic()
+                if move.get("emoji") in REACTIONS and now - last_react >= 1:
+                    last_react = now
+                    for socket in list(rooms[code]):
+                        try:
+                            await socket.send_json({"react": move["emoji"], "by": rooms[code].get(ws, "")})
+                        except (WebSocketDisconnect, RuntimeError):
+                            pass
+                continue
+            error, news = apply_move(code, ws, move)
+            if error:
+                await ws.send_json({"error": error})
+            else:
+                await broadcast(code, news)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        leave(code, ws)
+        await broadcast(code)
