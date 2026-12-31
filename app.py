@@ -264,6 +264,35 @@ nav button { margin: 0; background: transparent; color: #fff4dc; }
 nav button:hover { background: #ffffff20; }
 #reacts { max-width: 360px; bottom: 10px; border-radius: 40px; background: #2d2150; }
 #reacts button { margin: 0; border-radius: 30px; }
+/* arcade theme */
+body { background: radial-gradient(circle at 15% 0, #3b1670 0, transparent 45%),
+       radial-gradient(circle at 90% 20%, #6b1050 0, transparent 40%), #0d0a1c; background-attachment: fixed; }
+.ticket, .cat { background: #1a1433e6; color: #f4efff; border: 1px solid #7c5cff55;
+       box-shadow: 0 0 24px #7c5cff26, inset 0 1px 0 #ffffff14; }
+.cat h3 { color: #5ee7ff; }
+.cat div { border-bottom: 1px solid #ffffff14; padding: 6px 0; }
+input, select { background: #0d0a1c; color: #f4efff; border: 1px solid #7c5cff88; }
+button { background: linear-gradient(90deg, #ffb81c, #ff5ea8); color: #160b2e; transition: transform .12s, filter .12s; }
+button:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-2px); }
+button:active:not(:disabled) { transform: scale(.97); }
+button:disabled { opacity: .4; cursor: not-allowed; }
+button.plain { background: transparent; color: #f4efff; border: 1px solid #5ee7ff; }
+nav button, #reacts button { background: transparent; color: #fff; }
+.tile { color: #fff; }
+.or { border-top: 1px solid #ffffff22; }
+#mypurse { display: block; font-size: 2rem; color: #5ee7ff; }
+#lotname { font-size: 2.2rem; text-align: center; color: #ffd66b; text-shadow: 0 0 18px #ffb81c88; }
+#topbid, #bidclock { display: block; text-align: center; }
+#bidbtn { font-size: 1.6rem; padding: 18px; box-shadow: 0 0 24px #ff5ea877; }
+.bar { height: 10px; background: #ffffff18; border-radius: 9px; overflow: hidden; margin: 8px 0 14px; }
+.bar i { display: block; height: 100%; width: 0; background: #5ee7ff; transition: width .25s linear; }
+.bar i.low { background: #ff4d6d; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips span { font-size: .85rem; padding: 2px 10px; border-radius: 20px; border: 1px solid #5ee7ff88; }
+.stamp { position: fixed; top: 40%; left: 50%; z-index: 9; pointer-events: none; font-size: 4rem; font-weight: 800;
+       color: #ff4d6d; border: 8px double; border-radius: 14px; padding: 0 24px; background: #0d0a1cee;
+       transform: translate(-50%, -50%) rotate(-12deg); animation: slam .35s ease-out; }
+@keyframes slam { from { transform: translate(-50%, -50%) rotate(-12deg) scale(3); opacity: 0; } }
 </style>
 </head>
 <body>
@@ -336,10 +365,11 @@ nav button:hover { background: #ffffff20; }
         <option value="500">Pan-India: ₹500 crore</option>
         <option value="custom">Custom amount</option>
       </select>
+      <p id="tier" class="chips"></p>
       <small>Changing the budget starts fresh purses and teams.</small>
       <div id="custombox">
         <label for="custom">Custom budget (20 to 1000 crore)</label>
-        <input id="custom" type="number" min="20" max="1000" value="150">
+        <input id="custom" oninput="showTier()" type="number" min="20" max="1000" value="150">
       </div>
     </div>
     <button onclick="playGame()">Play this game</button>
@@ -387,6 +417,7 @@ nav button:hover { background: #ffffff20; }
       <h2 id="lotname"></h2>
       <p id="topbid"></p>
       <strong id="bidclock" class="big"></strong>
+      <div class="bar"><i id="bidbar"></i></div>
       <div id="bidbox">
         <button id="bidbtn" onclick="placeBid()">Bid</button>
       </div>
@@ -606,6 +637,7 @@ function join(token) {
     if (moment && moment !== lastShown) pop($("topbid"));
     lastShown = moment;
     if (data.news) { pop($("shout")); confetti(); }
+    if (data.news.includes(" sold to ")) stamp("SOLD!");
     $("purses").replaceChildren(...names.map((n, i) => {
       const row = make("div", "");
       make("span", n, row);
@@ -627,7 +659,16 @@ function join(token) {
 function send(move) { say(""); ws.send(JSON.stringify(move)); }
 let moneySet = false;
 function startGame() { send({type: "start"}); }
+function showTier() {
+  const pick = $("budget").value;
+  const b = Number(pick === "custom" ? $("custom").value : pick);
+  const rules = b >= 500 ? [20, 1, 10] : b >= 200 ? [15, 1, 10] : b >= 100 ? [5, 1, 2.5] : [1, 1, 0.5];
+  $("tier").replaceChildren();
+  if (b) ["Heroes from ₹" + rules[0] + " cr", "Others from ₹" + rules[1] + " cr", "Bids +₹" + rules[2] + " cr"]
+    .forEach(text => make("span", text, $("tier")));
+}
 function pickGame() {
+  showTier();
   $("custombox").hidden = $("budget").value !== "custom"; $("budgetbox").hidden = $("game").value !== "Movie round";
   const keep = $("budget").options[0];
   keep.hidden = keep.disabled = !moneySet;
@@ -709,12 +750,19 @@ function bidClock(lot) {
     const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
     $("bidclock").textContent = lot ? "⏱ " + left + "s" : "";
     $("bidclock").classList.toggle("urgent", !!lot && left <= 5);
+    $("bidbar").style.width = (lot ? left * 5 : 0) + "%";
+    $("bidbar").classList.toggle("low", left <= 5);
   };
   show();
   if (lot) bidTick = setInterval(show, 250);
 }
 function placeBid() { send({type: "bid", amount: price}); }
 function pop(el) { el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop"); }
+function stamp(text) {
+  const el = make("div", text, document.body);
+  el.className = "stamp";
+  setTimeout(() => el.remove(), 1500);
+}
 function confetti() {
   for (let i = 0; i < 40; i++) {
     const bit = make("i", "", document.body);
