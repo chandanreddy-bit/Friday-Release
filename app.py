@@ -66,6 +66,8 @@ REACTIONS = ["👏", "🔥", "😂", "😱", "🥳"]
 BID_SECONDS = 20
 clocks: set = set()  # keeps running countdown tasks alive
 
+rotation: dict[str, int] = {}  # code -> turns taken, to pick who is next
+
 # (card, category). Edit freely.
 LOTS = [
     ("Chiranjeevi", "Legends"),
@@ -243,6 +245,25 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
 .tile small { font-size: .8rem; }
 .tile[aria-pressed=true] { outline: 4px solid #24104a; transform: scale(1.03); }
 [hidden] { display: none !important; }
+/* clean layout */
+body { background: #17102b; }
+main, body.home main { max-width: 760px; padding-left: clamp(22px, 7vw, 56px); padding-right: clamp(22px, 7vw, 56px); }
+body.home main { max-width: 1000px; }
+h1 { text-shadow: none; }
+h2 { margin: 28px 0 12px; line-height: 1.2; }
+.ticket, .cat { background: #fffaf0; border-radius: 20px; padding: 22px; margin: 16px 0;
+                box-shadow: 0 10px 30px #0004; }
+.ticket h2, .cat h3 { margin-top: 0; }
+button { border: 0; border-radius: 12px; margin-top: 8px; }
+button.plain { border: 2px solid #24104a; }
+input, select { border: 1px solid #b9a9d9; border-radius: 12px; }
+.tile, .gamecard, .banner { box-shadow: 0 8px 24px #0005; }
+.grid, #tiles { gap: 16px; }
+nav { background: #ffffff12; border-radius: 16px; padding: 6px; }
+nav button { margin: 0; background: transparent; color: #fff4dc; }
+nav button:hover { background: #ffffff20; }
+#reacts { max-width: 360px; bottom: 10px; border-radius: 40px; background: #2d2150; }
+#reacts button { margin: 0; border-radius: 30px; }
 </style>
 </head>
 <body>
@@ -308,12 +329,14 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
     <div id="budgetbox">
       <label for="budget">Budget for each player</label>
       <select id="budget" onchange="pickGame()">
+        <option value="0" hidden>Keep current budget and teams</option>
         <option value="50">Indie: ₹50 crore</option>
         <option value="100" selected>Mid-range: ₹100 crore</option>
         <option value="200">Blockbuster: ₹200 crore</option>
         <option value="500">Pan-India: ₹500 crore</option>
         <option value="custom">Custom amount</option>
       </select>
+      <small>Changing the budget starts fresh purses and teams.</small>
       <div id="custombox">
         <label for="custom">Custom budget (20 to 1000 crore)</label>
         <input id="custom" type="number" min="20" max="1000" value="150">
@@ -342,9 +365,8 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
       <strong id="timer" class="big"></strong>
     </div>
     <div id="turnhost" class="cat">
-      <label for="who">Who performs?</label>
-      <select id="who"></select>
-      <button onclick="send({type: 'turn', who: Number($('who').value)})">New card and start timer</button>
+      <p id="upnext"></p>
+      <button onclick="send({type: 'turn'})">Start next turn</button>
       <div class="or"></div>
       <button class="plain" onclick="send({type: 'score', points: 10})">Blockbuster +10</button>
       <button class="plain" onclick="send({type: 'score', points: 5})">Good try +5</button>
@@ -352,9 +374,8 @@ body.home main { max-width: 920px; padding-top: 20px; padding-bottom: 24px; }
   </div>
   <div id="storyhost" class="cat" hidden>
     <h3>Story time</h3>
-    <label for="teller">Who narrates?</label>
-    <select id="teller"></select>
-    <button onclick="send({type: 'story', who: Number($('teller').value)})">Start 90 second story</button>
+    <p>Narrators go in turn.</p>
+    <button onclick="send({type: 'story'})">Start 90 second story</button>
     <label for="stars">Story score</label>
     <select id="stars"></select>
     <button class="plain" onclick="send({type: 'rate', points: Number($('stars').value)})">Release the film</button>
@@ -420,17 +441,13 @@ function rank(p) {
   return p >= 60 ? "TFI Bidda" : p >= 30 ? "Whistle master" : p >= 10 ? "First-day fan" : "New audience";
 }
 function drawTurn(data) {
-  const names = data.players, chosen = $("who").value, t = data.turn;
+  const names = data.players, t = data.turn;
+  $("upnext").textContent = "Next up: " + data.upnext;
   const movie = data.game === "Movie round";
   $("turnbox").hidden = !data.game || (movie && !t);
   $("storyhost").hidden = !movie || !data.host;
-  const teller = $("teller").value;
-  $("teller").replaceChildren(...names.map((n, i) => new Option(n, i)));
-  if (teller && teller < names.length) $("teller").value = teller;
   if (!$("stars").options.length) for (let i = 1; i <= 10; i++) $("stars").add(new Option(i + " / 10", i));
   $("turnhost").hidden = !data.host || movie;
-  $("who").replaceChildren(...names.map((n, i) => new Option(n, i)));
-  if (chosen && chosen < names.length) $("who").value = chosen;
   $("performer").textContent = t ? t.who + " is performing" : "Waiting for the next turn";
   $("turntext").textContent = t ? t.text : "";
   $("shout").textContent = data.news;
@@ -611,7 +628,10 @@ function send(move) { say(""); ws.send(JSON.stringify(move)); }
 let moneySet = false;
 function startGame() { send({type: "start"}); }
 function pickGame() {
-  $("custombox").hidden = $("budget").value !== "custom"; $("budgetbox").hidden = moneySet || $("game").value !== "Movie round"; }
+  $("custombox").hidden = $("budget").value !== "custom"; $("budgetbox").hidden = $("game").value !== "Movie round";
+  const keep = $("budget").options[0];
+  keep.hidden = keep.disabled = !moneySet;
+  if (!moneySet && $("budget").value === "0") $("budget").value = "100"; }
 const LOOK = {
   "Movie round": ["🏆", "Bid, build a team, release a hit"],
   "Movie charades": ["🤫", "No talking, only acting"],
@@ -771,7 +791,7 @@ async def broadcast(code: str, news: str = ""):
                         "text": "Secret card. Guess it!" if hidden else turn["text"],
                         "done": turn["scored"],
                         "left": 0 if turn["scored"] else max(0, round(turn["ends"] - time.monotonic()))}
-            await socket.send_json({**message, "host": i == 0, "you": i, "turn": turn, "token": tokens.get(socket)})
+            await socket.send_json({**message, "upnext": sockets and players.get(sockets[rotation.get(code, 0) % len(sockets)], ""), "host": i == 0, "you": i, "turn": turn, "token": tokens.get(socket)})
         except (WebSocketDisconnect, RuntimeError):
             pass  # that player's own handler removes them
 
@@ -819,13 +839,15 @@ def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
             return "Finish the current card first.", ""
         if name not in list(GAMES):
             return "Choose a game.", ""
-        if name == "Movie round" and not budget:
+        wanted = move.get("budget")
+        if name == "Movie round" and (not budget or (wanted != 0 and wanted != budget)):
             amount = move.get("budget")
             if type(amount) is not int or not 20 <= amount <= 1000:
                 return "Enter a budget from 20 to 1000 crore.", ""
             started[code] = move["budget"]
             for socket in players:
-                wallets[socket]["purse"] = move["budget"]
+                wallets[socket].update(purse=move["budget"], cards=[])
+                wallets[socket].pop("film", None)
         playing[code] = {"name": name, "prompt": random.choice(GAMES[name])}
         return None, ""
 
@@ -837,9 +859,10 @@ def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
 
     if kind == "turn":
         game = playing.get(code, {})
-        i = move.get("who")
-        if not is_host or game.get("name") not in TURNS or type(i) is not int or not 0 <= i < len(players):
-            return "Choose a performer.", ""
+        if not is_host or game.get("name") not in TURNS:
+            return "Choose a game first.", ""
+        i = rotation.get(code, 0) % len(players)
+        rotation[code] = rotation.get(code, 0) + 1
         seconds, secret, cards = TURNS[game["name"]]
         game["turn"] = {"who": list(players)[i], "text": random.choice(cards),
                         "secret": secret, "ends": time.monotonic() + seconds, "scored": False}
@@ -856,13 +879,12 @@ def apply_move(code: str, ws: WebSocket, move: dict) -> tuple[str | None, str]:
         return None, f"{shout} {players[turn['who']]} gets +{points}"
 
     if kind == "story":
-        i = move.get("who")
         game = playing.get(code, {})
-        if not is_host or auction or game.get("name") != "Movie round" or type(i) is not int or not 0 <= i < len(players):
-            return "Sell the open card first, then choose a narrator.", ""
-        who = list(players)[i]
-        if not wallets[who]["cards"] or "film" in wallets[who]:
-            return "That player needs cards and can release only once.", ""
+        if not is_host or auction or game.get("name") != "Movie round":
+            return "Close the open card first.", ""
+        who = next((p for p in players if wallets[p]["cards"] and "film" not in wallets[p]), None)
+        if who is None:
+            return "Everyone with cards has released a film.", ""
         game["turn"] = {"who": who, "text": "Tell your story with: " + ", ".join(wallets[who]["cards"]),
                         "secret": False, "ends": time.monotonic() + 90, "scored": False}
         return None, ""
