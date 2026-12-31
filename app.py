@@ -54,7 +54,8 @@ TURNS = {
                                      "Refilling a water can", "Searching for the TV remote"]),
 }
 
-AVATARS = ["🦁", "🐯", "🦚", "👑", "🔥", "🎬", "😎", "🌶️"]
+AVATARS = list("🦁🐯🦚👑🔥🎬😎🐘🦊🐼🐵🦉🐬🦄🐲🌻🚀🎸⚡🍿")
+capacity: dict[str, int] = {}  # code -> seats chosen by the host
 
 tokens: dict[WebSocket, str] = {}  # secret that lets a player reclaim their seat
 seats: dict[WebSocket, int] = {}  # joining order; the lowest one present is the host
@@ -125,20 +126,110 @@ LOTS = [
     ("Revenge story", "Stories"),
     ("Family story", "Stories"),
     ("Time-travel story", "Stories"),
+    ("Gopichand", "⚡ More Tollywood heroes"),
+    ("Sharwanand", "⚡ More Tollywood heroes"),
+    ("Varun Tej", "⚡ More Tollywood heroes"),
+    ("Nikhil Siddhartha", "⚡ More Tollywood heroes"),
+    ("Sai Durgha Tej", "⚡ More Tollywood heroes"),
+    ("Akhil Akkineni", "⚡ More Tollywood heroes"),
+    ("Vishwak Sen", "⚡ More Tollywood heroes"),
+    ("Kalyan Ram", "⚡ More Tollywood heroes"),
+    ("Sundeep Kishan", "⚡ More Tollywood heroes"),
+    ("Manchu Vishnu", "⚡ More Tollywood heroes"),
+    ("Srikanth", "⚡ More Tollywood heroes"),
+    ("Rajasekhar", "⚡ More Tollywood heroes"),
+    ("Nayanthara", "💃 More Tollywood heroines"),
+    ("Tamannaah", "💃 More Tollywood heroines"),
+    ("Trisha", "💃 More Tollywood heroines"),
+    ("Krithi Shetty", "💃 More Tollywood heroines"),
+    ("Meenakshi Chaudhary", "💃 More Tollywood heroines"),
+    ("Nabha Natesh", "💃 More Tollywood heroines"),
+    ("Ajay", "🐍 More Tollywood villains"),
+    ("Sampath Raj", "🐍 More Tollywood villains"),
+    ("Ravi Shankar", "🐍 More Tollywood villains"),
+    ("Mukesh Rishi", "🐍 More Tollywood villains"),
+    ("Ashish Vidyarthi", "🐍 More Tollywood villains"),
+    ("Pradeep Rawat", "🐍 More Tollywood villains"),
+    ("Adithya Menon", "🐍 More Tollywood villains"),
+    ("Priyadarshi", "😂 More laugh machines"),
+    ("Rahul Ramakrishna", "😂 More laugh machines"),
+    ("Sapthagiri", "😂 More laugh machines"),
+    ("Getup Srinu", "😂 More laugh machines"),
+    ("Puri Jagannadh", "📣 More Tollywood directors"),
+    ("Boyapati Srinu", "📣 More Tollywood directors"),
+    ("Nag Ashwin", "📣 More Tollywood directors"),
+    ("Harish Shankar", "📣 More Tollywood directors"),
+    ("Rajinikanth", "🔥 Kollywood Mass Emperors"),
+    ("Kamal Haasan", "🔥 Kollywood Mass Emperors"),
+    ("Vijay", "🔥 Kollywood Mass Emperors"),
+    ("Ajith Kumar", "🔥 Kollywood Mass Emperors"),
+    ("Suriya", "🔥 Kollywood Mass Emperors"),
+    ("Vikram", "🔥 Kollywood Mass Emperors"),
+    ("Dhanush", "🔥 Kollywood Mass Emperors"),
+    ("Shah Rukh Khan", "👑 Bollywood Baadshahs"),
+    ("Salman Khan", "👑 Bollywood Baadshahs"),
+    ("Aamir Khan", "👑 Bollywood Baadshahs"),
+    ("Hrithik Roshan", "👑 Bollywood Baadshahs"),
+    ("Ranbir Kapoor", "👑 Bollywood Baadshahs"),
+    ("Akshay Kumar", "👑 Bollywood Baadshahs"),
+    ("Yash", "🦁 Sandalwood and Mollywood Titans"),
+    ("Rishab Shetty", "🦁 Sandalwood and Mollywood Titans"),
+    ("Kiccha Sudeep", "🦁 Sandalwood and Mollywood Titans"),
+    ("Mohanlal", "🦁 Sandalwood and Mollywood Titans"),
+    ("Mammootty", "🦁 Sandalwood and Mollywood Titans"),
+    ("Dulquer Salmaan", "🦁 Sandalwood and Mollywood Titans"),
+    ("Deepika Padukone", "✨ Pan-India Queens"),
+    ("Alia Bhatt", "✨ Pan-India Queens"),
+    ("Priyanka Chopra", "✨ Pan-India Queens"),
+    ("Sanjay Dutt", "😈 Lords of Menace"),
+    ("Vijay Sethupathi", "😈 Lords of Menace"),
+    ("Bobby Deol", "😈 Lords of Menace"),
+    ("Fahadh Faasil", "😈 Lords of Menace"),
+    ("Mani Ratnam", "🎥 Visionary Captains"),
+    ("Shankar", "🎥 Visionary Captains"),
+    ("Lokesh Kanagaraj", "🎥 Visionary Captains"),
+    ("Atlee", "🎥 Visionary Captains"),
+    ("Nelson Dilipkumar", "🎥 Visionary Captains"),
+    ("Prashanth Neel", "🎥 Visionary Captains"),
+    ("Rajkumar Hirani", "🎥 Visionary Captains"),
+    ("Sanjay Leela Bhansali", "🎥 Visionary Captains"),
+    ("A. R. Rahman", "🎼 Melody Wizards"),
+    ("Ilaiyaraaja", "🎼 Melody Wizards"),
+    ("Ravi Basrur", "🎼 Melody Wizards"),
 ]
 EVENTS = [("Sankranti holiday", 30), ("Heavy rain", -20), ("Song goes viral", 25),
           ("Big rival releases", -25), ("Good word of mouth", 20), ("Ordinary Friday", 0)]
 
 
+EXTRA = {  # category -> (role it fills, starting price in crore)
+    "⚡ More Tollywood heroes": ("Hero", 1),
+    "💃 More Tollywood heroines": ("Heroines", 1),
+    "🐍 More Tollywood villains": ("Villains", 1),
+    "😂 More laugh machines": ("Comedians", 1),
+    "📣 More Tollywood directors": ("Directors", 1),
+    "🔥 Kollywood Mass Emperors": ("Hero", 20),
+    "👑 Bollywood Baadshahs": ("Hero", 20),
+    "🦁 Sandalwood and Mollywood Titans": ("Hero", 20),
+    "✨ Pan-India Queens": ("Heroines", 1),
+    "😈 Lords of Menace": ("Villains", 1),
+    "🎥 Visionary Captains": ("Directors", 1),
+    "🎼 Melody Wizards": ("Music directors", 1),
+}
+
+
 def role(card: str) -> str:
     category = next(c for n, c in LOTS if n == card)
+    if category in EXTRA:
+        return EXTRA[category][0]
     return "Hero" if category == "Legends" or category.startswith("Tier") else category
 
 
+# hero starting prices in crore; every other card starts at 1
+HERO_PRICES = {"Legends": 5, "Tier 1 heroes": 20, "Tier 2 heroes": 10, "Tier 3 heroes": 5}
+
+
 def start_price(budget: int, card: str) -> int:
-    if role(card) != "Hero":
-        return 1
-    return 20 if budget >= 500 else 15 if budget >= 200 else 5 if budget >= 100 else 1
+    return next(HERO_PRICES.get(c, EXTRA.get(c, ("", 1))[1]) for n, c in LOTS if n == card)
 
 
 def step(budget: int) -> float:
@@ -264,35 +355,19 @@ nav button { margin: 0; background: transparent; color: #fff4dc; }
 nav button:hover { background: #ffffff20; }
 #reacts { max-width: 360px; bottom: 10px; border-radius: 40px; background: #2d2150; }
 #reacts button { margin: 0; border-radius: 30px; }
-/* arcade theme */
-body { background: radial-gradient(circle at 15% 0, #3b1670 0, transparent 45%),
-       radial-gradient(circle at 90% 20%, #6b1050 0, transparent 40%), #0d0a1c; background-attachment: fixed; }
-.ticket, .cat { background: #1a1433e6; color: #f4efff; border: 1px solid #7c5cff55;
-       box-shadow: 0 0 24px #7c5cff26, inset 0 1px 0 #ffffff14; }
-.cat h3 { color: #5ee7ff; }
-.cat div { border-bottom: 1px solid #ffffff14; padding: 6px 0; }
-input, select { background: #0d0a1c; color: #f4efff; border: 1px solid #7c5cff88; }
-button { background: linear-gradient(90deg, #ffb81c, #ff5ea8); color: #160b2e; transition: transform .12s, filter .12s; }
-button:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-2px); }
-button:active:not(:disabled) { transform: scale(.97); }
-button:disabled { opacity: .4; cursor: not-allowed; }
-button.plain { background: transparent; color: #f4efff; border: 1px solid #5ee7ff; }
-nav button, #reacts button { background: transparent; color: #fff; }
-.tile { color: #fff; }
-.or { border-top: 1px solid #ffffff22; }
-#mypurse { display: block; font-size: 2rem; color: #5ee7ff; }
-#lotname { font-size: 2.2rem; text-align: center; color: #ffd66b; text-shadow: 0 0 18px #ffb81c88; }
-#topbid, #bidclock { display: block; text-align: center; }
-#bidbtn { font-size: 1.6rem; padding: 18px; box-shadow: 0 0 24px #ff5ea877; }
-.bar { height: 10px; background: #ffffff18; border-radius: 9px; overflow: hidden; margin: 8px 0 14px; }
-.bar i { display: block; height: 100%; width: 0; background: #5ee7ff; transition: width .25s linear; }
-.bar i.low { background: #ff4d6d; }
+.back { color: #fff4dc; border: 2px solid #fff4dc; }
+button.plain.back { color: #fff4dc; border-color: #fff4dc; }
+.bar { height: 10px; background: #24104a22; border-radius: 9px; overflow: hidden; margin: 8px 0 14px; }
+.bar i { display: block; height: 100%; width: 0; background: #4b1d8f; transition: width .25s linear; }
+.bar i.low { background: #c4126a; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chips span { font-size: .85rem; padding: 2px 10px; border-radius: 20px; border: 1px solid #5ee7ff88; }
+.chips span { font-size: .85rem; padding: 2px 10px; border-radius: 20px; border: 1px solid #24104a66; }
 .stamp { position: fixed; top: 40%; left: 50%; z-index: 9; pointer-events: none; font-size: 4rem; font-weight: 800;
-       color: #ff4d6d; border: 8px double; border-radius: 14px; padding: 0 24px; background: #0d0a1cee;
+       color: #c4126a; border: 8px double; border-radius: 14px; padding: 0 24px; background: #fffaf0;
        transform: translate(-50%, -50%) rotate(-12deg); animation: slam .35s ease-out; }
 @keyframes slam { from { transform: translate(-50%, -50%) rotate(-12deg) scale(3); opacity: 0; } }
+.cat h3 { display: inline-block; color: #fff; padding: 2px 14px; border-radius: 30px; margin-bottom: 10px;
+          background: linear-gradient(90deg, #c4126a, #4b1d8f); }
 </style>
 </head>
 <body>
@@ -307,6 +382,8 @@ nav button, #reacts button { background: transparent; color: #fff; }
 <div class="ticket" id="join">
   <label for="name">Your name</label>
   <input id="name" maxlength="16" autocomplete="nickname">
+  <label for="size">Number of players (for a new room)</label>
+  <select id="size"></select>
   <button onclick="create()">Create a room</button>
   <div class="or"></div>
   <label for="code">Have a room code?</label>
@@ -317,7 +394,7 @@ nav button, #reacts button { background: transparent; color: #fff; }
 </section>
 <h2 id="how">How to play</h2>
 <div class="grid">
-  <div class="cat"><h3>1. Gather</h3><p>Create a room and share the invite link. 2 to 8 players.</p></div>
+  <div class="cat"><h3>1. Gather</h3><p>Create a room and share the invite link. 2 to 20 players.</p></div>
   <div class="cat"><h3>2. Bid</h3><p>Buy one hero, heroine, villain, director and more.</p></div>
   <div class="cat"><h3>3. Release</h3><p>Tell your story, get a score and see your collections.</p></div>
 </div>
@@ -335,6 +412,7 @@ nav button, #reacts button { background: transparent; color: #fff; }
   <h2 id="count"></h2>
   <ul id="players"></ul>
   <div id="hostbox" class="ticket" hidden><button id="start" onclick="startGame()">Start game</button></div>
+  <button class="plain back" onclick="leaveRoom()">← Leave room</button>
 </section>
 
 <nav id="tabs" hidden>
@@ -531,11 +609,23 @@ function fly(emoji, by) {
 }
 document.querySelectorAll("#reacts button").forEach(b =>
   b.onclick = () => send({type: "react", emoji: b.textContent}));
+for (let n = 2; n <= 20; n++) $("size").add(new Option(n + " players", n, n === 8, n === 8));
+function leaveRoom() {
+  if (ws) {
+    ws.onclose = null;
+    if (ws.readyState === 1) ws.send(JSON.stringify({type: "leave"}));
+  }
+  sessionStorage.removeItem("fr");
+  history.replaceState(null, "", "/");
+  $("code").value = "";
+  say("");
+  go("entry");
+}
 let screen = "entry", view = "main";
 function paint() {
   document.body.classList.toggle("home", screen === "entry");
   $("chip").hidden = screen === "entry";
-  $("reacts").hidden = screen === "entry";
+  $("reacts").hidden = screen !== "play";
   ["entry", "lobby", "choice", "play"].forEach(id => $(id).hidden = view !== "main" || id !== screen);
   $("profile").hidden = view !== "profile";
   $("cards").hidden = view !== "cards";
@@ -580,7 +670,7 @@ const say = text => $("status").textContent = text;
 let ws;
 async function create() {
   if (!$("name").value.trim()) return say("Enter your name first.");
-  const r = await fetch("/rooms", {method: "POST"});
+  const r = await fetch("/rooms?size=" + $("size").value, {method: "POST"});
   $("code").value = (await r.json()).code;
   join();
 }
@@ -602,8 +692,8 @@ function join(token) {
     const names = data.players, me = data.you;
     say("");
     $("big").textContent = code;
-    $("count").textContent = names.length + " of 8 seats filled" + (data.host ? "" : ". Waiting for the host.");
-    $("players").replaceChildren(...Array.from({length: 8}, (_, i) => {
+    $("count").textContent = names.length + " of " + data.size + " seats filled" + (data.host ? "" : ". Waiting for the host.");
+    $("players").replaceChildren(...Array.from({length: data.size}, (_, i) => {
       const li = make("li", names[i] || "Empty seat");
       if (names[i]) li.className = "taken";
       return li;
@@ -662,9 +752,9 @@ function startGame() { send({type: "start"}); }
 function showTier() {
   const pick = $("budget").value;
   const b = Number(pick === "custom" ? $("custom").value : pick);
-  const rules = b >= 500 ? [20, 1, 10] : b >= 200 ? [15, 1, 10] : b >= 100 ? [5, 1, 2.5] : [1, 1, 0.5];
+  const step = b >= 200 ? 10 : b >= 100 ? 2.5 : 0.5;
   $("tier").replaceChildren();
-  if (b) ["Heroes from ₹" + rules[0] + " cr", "Others from ₹" + rules[1] + " cr", "Bids +₹" + rules[2] + " cr"]
+  if (b) ["Legends ₹5 cr", "Tier 1 ₹20 cr", "Tier 2 ₹10 cr", "Tier 3 ₹5 cr", "Other-industry heroes ₹20 cr", "Others ₹1 cr", "Bids +₹" + step + " cr"]
     .forEach(text => make("span", text, $("tier")));
 }
 function pickGame() {
@@ -799,9 +889,11 @@ def home():
 
 
 @app.post("/rooms")
-def create_room():
+def create_room(size: int = 8):
+    size = min(20, max(2, size))
     code = secrets.token_hex(3).upper()
     rooms[code] = {}
+    capacity[code] = size
     return {"code": code}
 
 
@@ -822,7 +914,7 @@ async def broadcast(code: str, news: str = ""):
         "cards": [list(wallets[s]["cards"]) if s in wallets else [] for s in sockets],
         "scores": [wallets.get(s, {}).get("score", 0) for s in sockets],
         "films": [wallets.get(s, {}).get("film") for s in sockets],
-        "budget": budget, "lot": lot, "started": code in started,
+        "size": capacity.get(code, 8), "budget": budget, "lot": lot, "started": code in started,
         "game": game.get("name"), "prompt": game.get("prompt", ""), "games": list(GAMES), "news": news,
         "lots": [{"name": n, "cat": c, "min": start_price(budget or 0, n),
                   "owner": next((players[s] for s in sockets
@@ -1005,7 +1097,7 @@ async def lobby(ws: WebSocket, code: str, name: str, token: str = ""):
     if old:  # the old connection has not closed yet
         leave(code, old)
     saved = away.get(code, {}).get(token)
-    if len(rooms[code]) >= 8 or (code in started and not saved):
+    if len(rooms[code]) >= capacity.get(code, 8) or (code in started and not saved):
         await ws.close()
         return
 
@@ -1041,6 +1133,11 @@ async def lobby(ws: WebSocket, code: str, name: str, token: str = ""):
                 break  # this player reconnected in another socket
             if not isinstance(move, dict):
                 continue
+            if move.get("type") == "leave" and code not in started:
+                leave(code, ws)
+                away[code].pop(token, None)  # give up the seat for good
+                await ws.close()
+                break
             if move.get("type") == "react":
                 now = time.monotonic()
                 if move.get("emoji") in REACTIONS and now - last_react >= 1:
