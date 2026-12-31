@@ -5,6 +5,7 @@ fastapi dev app.py      then open http://127.0.0.1:8000
 """
 import asyncio
 import itertools
+import json
 import random
 import secrets
 import time
@@ -28,6 +29,10 @@ GAMES = {
     "Villain laugh-off": ["Perform your best villain laugh."],
     "Trailer dialogue": ["Say the line in your secret style. Others guess the style."],
     "Elevation moment": ["Narrate it as your hero's slow-motion entry."],
+    "Guess the star": ["Others ask yes or no questions."],
+    "Rapid fire": ["Answer as fast as you can."],
+    "Interval twist": ["Pitch a twist nobody saw coming."],
+    "Fake review": ["Review it in one savage but friendly line."],
 }
 wallets: dict[WebSocket, dict] = {}  # socket -> {"purse": int, "cards": list}
 auctions: dict[str, dict] = {}  # code -> {"lot": int, "bid": int, "bidder": socket or None}
@@ -52,6 +57,12 @@ TURNS = {
                          for style in ["news reader", "sleepy grandfather", "cricket commentator"]]),
     "Elevation moment": (45, False, ["Buying curd", "Waiting for an OTP",
                                      "Refilling a water can", "Searching for the TV remote"]),
+    "Guess the star": (90, True, ["Prabhas", "Brahmanandam", "Samantha", "Mahesh Babu", "Sai Pallavi",
+                                  "S. S. Rajamouli", "Allu Arjun", "Devi Sri Prasad"]),
+    "Rapid fire": (30, False, ["Name 5 films with a number in the title", "Name 5 Telugu villains",
+                               "Name 5 films with a place in the title", "Name 5 music directors"]),
+    "Interval twist": (45, False, ["A wedding in a village", "A bank job", "A college election", "A lost buffalo"]),
+    "Fake review": (30, False, TITLES),
 }
 
 AVATARS = list("🦁🐯🦚👑🔥🎬😎🐘🦊🐼🐵🦉🐬🦄🐲🌻🚀🎸⚡🍿")
@@ -368,6 +379,14 @@ button.plain.back { color: #fff4dc; border-color: #fff4dc; }
 @keyframes slam { from { transform: translate(-50%, -50%) rotate(-12deg) scale(3); opacity: 0; } }
 .cat h3 { display: inline-block; color: #fff; padding: 2px 14px; border-radius: 30px; margin-bottom: 10px;
           background: linear-gradient(90deg, #c4126a, #4b1d8f); }
+textarea { width: 100%; font: inherit; padding: 10px; border-radius: 12px; border: 1px solid #b9a9d9; }
+.face { font-size: 4rem; text-align: center; width: 110px; height: 110px; line-height: 110px; margin: auto;
+        border-radius: 50%; background: linear-gradient(150deg, #c4126a, #4b1d8f); }
+.who { text-align: center; margin: 6px 0; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0; }
+.stat { text-align: center; border-radius: 14px; background: #24104a12; padding: 10px 4px; }
+.stat strong, .stat small, .member small, .member strong { display: block; }
+.member { border-left: 4px solid #c4126a; padding-left: 10px; }
 </style>
 </head>
 <body>
@@ -401,7 +420,7 @@ button.plain.back { color: #fff4dc; border-color: #fff4dc; }
 <h2 id="games">Games inside</h2>
 <p>Tap a game to see how to play.</p>
 <div class="grid" id="showcase"></div>
-<footer>A fan-made party game. Not affiliated with any actor, filmmaker or studio.</footer>
+<footer><button class="plain back" onclick="tab('feedback')">💬 Give feedback</button><br>A fan-made party game. Not affiliated with any actor, filmmaker or studio.</footer>
 </div>
 
 <section id="lobby" hidden>
@@ -418,10 +437,20 @@ button.plain.back { color: #fff4dc; border-color: #fff4dc; }
 <nav id="tabs" hidden>
   <button id="maintab" onclick="tab('main')">Game</button>
   <button onclick="tab('cards')">Cards</button>
+  <button onclick="tab('feedback')">Feedback</button>
   <button onclick="tab('rules')">Games and rules</button>
 </nav>
 <div id="profile" hidden>
   <div id="card" class="ticket"></div>
+</div>
+<div id="feedback" class="ticket" hidden>
+  <h2>Tell us what you think</h2>
+  <label for="rating">Your rating</label>
+  <select id="rating"><option value="5">⭐⭐⭐⭐⭐ Blockbuster</option><option value="4">⭐⭐⭐⭐ Hit</option><option value="3">⭐⭐⭐ Average</option><option value="2">⭐⭐ Needs work</option><option value="1">⭐ Flop</option></select>
+  <label for="comment">What should we change?</label>
+  <textarea id="comment" rows="4" maxlength="500"></textarea>
+  <button onclick="sendFeedback()">Send feedback</button>
+  <button class="plain" onclick="tab('main')">← Back</button>
 </div>
 <div id="cards" hidden></div>
 <div id="rules" hidden></div>
@@ -531,13 +560,7 @@ const RULES = [
   ["Fake Review", "A rival reviews your film in one line. You get one comeback, and the group votes."],
   ["Leak Alert", "Once per game, guess a rival's twist before they pitch. If right, take ₹15 crore from them."],
   ["Re-release", "The last-place player brings back an old film with one new card."],
-  ["Awards Night", "Vote for Best Villain Laugh, Most Illogical Twist and Best Humming BGM."],
-  ["Movie charades", "Act out a film title without speaking."],
-  ["Hum the BGM", "Hum the music for a scene, such as a villain arriving in ten cars."],
-  ["Title mashup", "Pitch what happens when two films become one."],
-  ["Three-emoji movie", "Show a film using only three emojis."],
-  ["Dialogue relay", "Build a scene one dramatic line at a time."],
-  ["Villain laugh-off", "Perform your best laugh under a silly condition."]
+  ["Awards Night", "Vote for Best Villain Laugh, Most Illogical Twist and Best Humming BGM."]
 ];
 function make(tag, text, parent) {
   const el = document.createElement(tag);
@@ -583,18 +606,32 @@ function drawTurn(data) {
 }
 let latest;
 function drawProfile() {
-  const d = latest, i = d.you;
-  $("card").replaceChildren();
-  const line = (tag, text) => make(tag, text, $("card"));
-  line("h2", d.players[i]);
-  line("p", rank(d.scores[i]) + ", " + d.scores[i] + " TFI points");
-  if (d.budget !== null) {
-    line("p", "Purse: ₹" + d.purses[i] + " cr. Spent: ₹" + (d.budget - d.purses[i]) + " cr");
-  }
-  line("p", d.films[i] === null ? "Film not released yet" : "Film collections: ₹" + d.films[i] + " cr");
-  line("h3", "Team");
-  if (!d.cards[i].length) line("p", "No cards yet.");
-  d.cards[i].forEach(n => line("p", d.lots.find(c => c.name === n).cat + ": " + n));
+  const d = latest, i = d.you, box = $("card"), points = d.scores[i];
+  box.replaceChildren();
+  const add = (tag, cls, text, parent) => { const e = make(tag, text, parent || box); e.className = cls; return e; };
+  const [icon, ...rest] = d.players[i].split(" ");
+  add("div", "face", icon);
+  add("h2", "who", rest.join(" "));
+  add("p", "who", "🏅 " + rank(points) + " · " + points + " TFI points");
+  const next = [10, 30, 60].find(n => n > points);
+  add("i", "", "", add("div", "bar", "")).style.width = (next ? points / next * 100 : 100) + "%";
+  add("p", "who", next ? next - points + " points to " + rank(next) : "Top rank reached!");
+  const stats = add("div", "stats", "");
+  const money = v => v === null ? "–" : "₹" + v + " cr";
+  [["Purse", money(d.budget === null ? null : d.purses[i])],
+   ["Spent", money(d.budget === null ? null : d.budget - d.purses[i])],
+   ["Film earned", money(d.films[i])]].forEach(([label, value]) => {
+    const tile = add("div", "stat", "", stats);
+    make("strong", value, tile);
+    make("small", label, tile);
+  });
+  add("h3", "", "My team");
+  if (!d.cards[i].length) add("p", "", "No cards yet. Win one at the auction.");
+  d.cards[i].forEach(n => {
+    const row = add("p", "member", "");
+    make("small", d.lots.find(c => c.name === n).cat, row);
+    make("strong", n, row);
+  });
 }
 function updateProfiles(data) {
   latest = data;
@@ -610,6 +647,15 @@ function fly(emoji, by) {
 document.querySelectorAll("#reacts button").forEach(b =>
   b.onclick = () => send({type: "react", emoji: b.textContent}));
 for (let n = 2; n <= 20; n++) $("size").add(new Option(n + " players", n, n === 8, n === 8));
+async function sendFeedback() {
+  try {
+    const r = await fetch("/feedback", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({stars: Number($("rating").value), text: $("comment").value})});
+    if (!(await r.json()).ok) throw new Error();
+    $("comment").value = "";
+    say("Thank you for your feedback!");
+  } catch { say("Could not send. Please try again."); }
+}
 function leaveRoom() {
   if (ws) {
     ws.onclose = null;
@@ -629,6 +675,7 @@ function paint() {
   ["entry", "lobby", "choice", "play"].forEach(id => $(id).hidden = view !== "main" || id !== screen);
   $("profile").hidden = view !== "profile";
   $("cards").hidden = view !== "cards";
+  $("feedback").hidden = view !== "feedback";
   $("rules").hidden = view !== "rules";
   $("tabs").hidden = screen === "entry" || screen === "lobby";
 }
@@ -764,6 +811,10 @@ function pickGame() {
   keep.hidden = keep.disabled = !moneySet;
   if (!moneySet && $("budget").value === "0") $("budget").value = "100"; }
 const LOOK = {
+  "Guess the star": ["🕵️", "Yes or no, who am I?"],
+  "Rapid fire": ["⚡", "Five answers, no thinking"],
+  "Interval twist": ["💥", "Nobody saw it coming"],
+  "Fake review": ["📝", "One line, total roast"],
   "Movie round": ["🏆", "Bid, build a team, release a hit"],
   "Movie charades": ["🤫", "No talking, only acting"],
   "Hum the BGM": ["🎺", "Mass music, zero words"],
@@ -774,7 +825,26 @@ const LOOK = {
   "Trailer dialogue": ["🎬", "Secret style, big delivery"],
   "Elevation moment": ["🐌", "Slow motion for boring jobs"]
 };
+const DETAIL = {
+  "Movie round": "Host picks a budget and opens cards. Each bid restarts a 20s clock; one card per role. Narrators then get 90s and a score from 1 to 10.",
+  "Movie charades": "No speaking, mouthing or pointing at written words. Others shout guesses.",
+  "Hum the BGM": "Hum only: no words, no lyrics. Others guess the scene.",
+  "Title mashup": "Use both titles. Give your new film a name, hero and ending.",
+  "Three-emoji movie": "Send exactly three emojis in your group chat. No letters or hints.",
+  "Dialogue relay": "The performer reads the line, then players add one line each, going round.",
+  "Villain laugh-off": "Follow the condition and keep laughing for at least 5 seconds.",
+  "Trailer dialogue": "Only you see the style. Never name it while speaking.",
+  "Elevation moment": "Narrate in slow motion with your own background music.",
+  "Guess the star": "Only you see the name. Others ask yes or no questions until they guess it.",
+  "Rapid fire": "Give all five before time ends. No repeats.",
+  "Interval twist": "Build a twist on the situation shown. End with the word Interval.",
+  "Fake review": "Review the film shown in one line. Keep it friendly."
+};
 const INFO = {
+  "Guess the star": ["90s", "Get a secret name", "Answer yes or no", "Others guess"],
+  "Rapid fire": ["30s", "Read the challenge", "Name five", "Beat the clock"],
+  "Interval twist": ["45s", "Read the situation", "Pitch a twist", "Shout Interval"],
+  "Fake review": ["30s", "Get a film", "Give one line", "Host scores"],
   "Movie round": ["20s bids", "Bid for your team", "Tell your story", "Score and release"],
   "Movie charades": ["60s", "Get a secret title", "Act without speaking", "Others guess"],
   "Hum the BGM": ["30s", "Get a secret scene", "Hum its music", "Others guess"],
@@ -796,7 +866,13 @@ Object.entries(INFO).forEach(([name, info]) => {
   make("strong", name, top);
   make("small", LOOK[name][1], top);
   make("em", "⏱ " + info[0], top);
+  make("p", DETAIL[name], card);
   steps(name, make("ol", "", card));
+  const d = make("details", "", $("rules"));
+  make("summary", LOOK[name][0] + " " + name + " (" + info[0] + ")", d);
+  make("p", DETAIL[name], d);
+  steps(name, make("ol", "", d));
+  if (name !== "Movie round") make("p", "Scoring: Blockbuster +10 or Good try +5, once per turn.", d);
 });
 function drawBanner(name) {
   $("banner").hidden = !name;
@@ -886,6 +962,18 @@ if (saved && (!invited || invited === saved.code)) {
 @app.get("/")
 def home():
     return HTMLResponse(PAGE)
+
+
+@app.post("/feedback")
+def add_feedback(data: dict):
+    stars, text = data.get("stars"), str(data.get("text", "")).strip()[:500]
+    if type(stars) is not int or not 1 <= stars <= 5:
+        return {"ok": False}
+    line = json.dumps({"stars": stars, "text": text}, ensure_ascii=False)
+    print("FEEDBACK", line, flush=True)
+    with open("feedback.jsonl", "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    return {"ok": True}
 
 
 @app.post("/rooms")
